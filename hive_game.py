@@ -216,8 +216,8 @@ class HiveGame:
         if not self.is_valid_placement(hex_coord):
             return False
 
-        # Check queen placement rule (must be placed by turn 4 = lépés 3-4, azaz körök 1-2)
-        # turn_number // 2 adja a teljes körök számát (0. körben turn_number 0-1, 1. körben 2-3, stb)
+        # Check queen placement rule (must be placed by turn 4)
+        # turn_number // 2 adja a teljes körök számát
         current_round = self.turn_number // 2
         if current_round >= 4:  # 4. körből felfelé
             queen_placed = any(
@@ -312,37 +312,57 @@ class HiveGame:
         """Queen moves exactly 1 hex in any direction on the ground"""
         moves = []
         for neighbor in self.get_neighbors(hex_coord):
-            # Csak az alapszinten lehet mozogni (nem mászhat másra)
+            # Csak az alapszinten lehet mozogni
             if neighbor not in self.board or len(self.board[neighbor]) == 0:
                 if self.can_slide_to(hex_coord, neighbor):
                     moves.append(neighbor)
         return moves
 
     def get_ant_moves(self, hex_coord: HexCoord) -> List[HexCoord]:
-        """Ant can slide any distance around the hive perimeter (csak a külső peremén)"""
+        """Ant can slide any distance around the hive perimeter"""
         moves = []
         visited = {hex_coord}
-        stack = list(self.get_neighbors(hex_coord))
+        stack = []
+
+        # Start from neighbors
+        for neighbor in self.get_neighbors(hex_coord):
+            if self.can_slide_to(hex_coord, neighbor):
+                stack.append(neighbor)
 
         while stack:
             current = stack.pop(0)
             if current in visited:
                 continue
 
-            # Csak az alapszinten mozoghat
-            if current not in self.board or len(self.board[current]) == 0:
-                if self.can_slide_to(hex_coord if len(visited) == 1 else list(visited)[-2], current):
-                    visited.add(current)
-                    moves.append(current)
+            visited.add(current)
+            moves.append(current)
 
-                    for neighbor in self.get_neighbors(current):
-                        if neighbor not in visited:
-                            stack.append(neighbor)
+            # Explore neighbors from current position
+            for neighbor in self.get_neighbors(current):
+                if neighbor not in visited and (neighbor not in self.board or len(self.board[neighbor]) == 0):
+                    if self.can_slide_to_from_path(current, neighbor, hex_coord):
+                        stack.append(neighbor)
 
         return moves
 
+    def can_slide_to_from_path(self, from_hex: HexCoord, to_hex: HexCoord, origin: HexCoord) -> bool:
+        """Check if a bug can slide during ant movement"""
+        if to_hex in self.board and len(self.board[to_hex]) > 0:
+            return False
+
+        neighbors_from = set(self.get_neighbors(from_hex))
+        neighbors_to = set(self.get_neighbors(to_hex))
+        common = neighbors_from & neighbors_to
+
+        occupied_common = 0
+        for neighbor in common:
+            if neighbor in self.board and len(self.board[neighbor]) > 0:
+                occupied_common += 1
+
+        return occupied_common < 2
+
     def get_grasshopper_moves(self, hex_coord: HexCoord) -> List[HexCoord]:
-        """Grasshopper jumps over one or more bugs in a straight line and lands on empty hex"""
+        """Grasshopper jumps over one or more bugs in a straight line"""
         moves = []
         directions = [
             HexCoord(1, 0), HexCoord(1, -1), HexCoord(0, -1),
@@ -353,57 +373,58 @@ class HiveGame:
             current = hex_coord + direction
             jumped = False
 
-            # Megkell ugrani legalább egy bogarat
+            # Jump over all bugs in this direction
             while current in self.board and len(self.board[current]) > 0:
                 jumped = True
                 current = current + direction
 
-            # Az első üres helyre érkezik
+            # Landing spot must be empty
             if jumped and (current not in self.board or len(self.board[current]) == 0):
                 moves.append(current)
 
         return moves
 
     def get_beetle_moves(self, hex_coord: HexCoord) -> List[HexCoord]:
-        """Beetle can climb on top of other bugs or move to adjacent empty hexes (1 lépés)"""
+        """Beetle can climb on top of other bugs or move to adjacent empty hexes"""
         moves = []
         for neighbor in self.get_neighbors(hex_coord):
-            # Can move to empty adjacent hex (if not blocked)
+            # Can move to empty adjacent hex
             if neighbor not in self.board or len(self.board[neighbor]) == 0:
                 if self.can_slide_to(hex_coord, neighbor):
                     moves.append(neighbor)
             else:
-                # Can climb on top of another bug (always allowed)
+                # Can climb on top
                 moves.append(neighbor)
 
         return moves
 
     def get_spider_moves(self, hex_coord: HexCoord) -> List[HexCoord]:
-        """Spider moves exactly 3 hexes in a path on the perimeter (nem fordulhat vissza)"""
+        """Spider moves exactly 3 hexes in a path"""
         moves = []
-        visited = {hex_coord}
-
-        # First step - from starting position
-        first_step_positions = []
+        
+        # First step
+        first_step = set()
         for neighbor in self.get_neighbors(hex_coord):
             if self.can_slide_to(hex_coord, neighbor):
-                first_step_positions.append(neighbor)
-                visited.add(neighbor)
+                first_step.add(neighbor)
 
-        # Second step - from each first step position
-        second_step_positions = []
-        for pos1 in first_step_positions:
+        # Second step
+        second_step = {}
+        for pos1 in first_step:
             for neighbor in self.get_neighbors(pos1):
-                if neighbor not in visited and self.can_slide_to(pos1, neighbor):
-                    second_step_positions.append((neighbor, pos1))
-                    visited.add(neighbor)
+                if neighbor != hex_coord and (neighbor not in self.board or len(self.board[neighbor]) == 0):
+                    if self.can_slide_to(pos1, neighbor):
+                        if neighbor not in second_step:
+                            second_step[neighbor] = []
+                        second_step[neighbor].append(pos1)
 
-        # Third step - from each second step position
-        for pos2, pos1 in second_step_positions:
+        # Third step
+        for pos2, from_positions in second_step.items():
             for neighbor in self.get_neighbors(pos2):
-                # Ne forduljon vissza az előző pozícióra
-                if neighbor not in visited and neighbor != pos1 and self.can_slide_to(pos2, neighbor):
-                    moves.append(neighbor)
+                # Don't go back to starting position or prev position
+                if neighbor != hex_coord and neighbor not in first_step and (neighbor not in self.board or len(self.board[neighbor]) == 0):
+                    if self.can_slide_to(pos2, neighbor):
+                        moves.append(neighbor)
 
         return moves
 
@@ -411,7 +432,6 @@ class HiveGame:
         """
         Check if a bug can physically slide to an adjacent empty hex.
         A bogár akkor tud csúszni, ha van hozzá fizikailag elég helye.
-        A "beszorulás" szabály: ha két másik bogár közé szorult, nem tud kimászni.
         """
         if from_hex == to_hex:
             return False
@@ -432,7 +452,6 @@ class HiveGame:
                 occupied_common += 1
 
         # Can slide if less than 2 common neighbors are occupied
-        # Ha 2 vagy több közös szomszéd foglalt, akkor beszorult
         return occupied_common < 2
 
     def move_bug(self, from_hex: HexCoord, to_hex: HexCoord) -> bool:
